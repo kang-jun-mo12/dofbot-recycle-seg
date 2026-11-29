@@ -58,13 +58,15 @@ Linux라면 `bash setup_linux.sh`를 실행합니다.
 
 확인 결과에 `GPU: NVIDIA GeForce RTX 5070 Ti (sm_120)`과 `GPU 연산 시험: OK`가 나오면 됩니다.
 
-**SAM 3를 쓰려면 Hugging Face 로그인이 필요합니다.**
-1. `huggingface.co/facebook/sam3` 접근 승인이 났는지 확인합니다. `huggingface.co/settings/gated-repos`에서 ACCEPTED로 보이면 됩니다.
-2. `huggingface.co/settings/tokens`에서 **Read 토큰**을 만듭니다.
-3. 아래 명령을 실행하고 토큰을 붙여넣습니다.
+**SAM 3: Hugging Face 로그인만 하면 됩니다.**
+`facebook/sam3` 접근은 2026-11-27에 **승인 완료**됐습니다(승인받은 Hugging Face 계정으로 로그인해야 함).
+1. `huggingface.co/settings/tokens`에서 **Read 토큰**을 만듭니다.
+2. 아래 명령을 실행하고 토큰을 붙여넣습니다.
    ```powershell
    .\.venv\Scripts\hf.exe auth login
    ```
+3. `python scripts/00_check_env.py`에 `SAM 3 접근: 가능`이 나오면 준비가 끝난 것입니다.
+   다른 계정으로 로그인했다면 그 계정은 승인이 안 돼 있어 `불가`로 나옵니다.
 
 이후 명령은 모두 가상환경 Python으로 실행합니다. 먼저 `.\.venv\Scripts\Activate.ps1`을 해 두면 `python`만 써도 됩니다.
 
@@ -77,7 +79,7 @@ python scripts/01_autolabel.py                        # 전체 (SAM 3)
 
 - 결과는 사진 옆에 같은 이름의 JSON(LabelMe / X-AnyLabeling 형식)으로 생깁니다.
 - `--preview`를 주면 `outputs/autolabel_preview/`에 확인용 그림이 저장됩니다.
-- **SAM 3 승인 전이라면** `--backend dino_sam2`를 씁니다. Grounding DINO로 박스를 찾고 SAM 2.1 Large로 자르며, 승인이 필요 없습니다.
+- 기본은 SAM 3입니다. 비교해 보고 싶거나 SAM 3가 안 될 때는 `--backend dino_sam2`를 씁니다. Grounding DINO로 박스를 찾고 SAM 2.1 Large로 자르며, 승인이 필요 없습니다.
 - 이미 JSON이 있는 사진은 건너뜁니다. 검수한 라벨을 보호하려는 것이고, 다시 만들려면 `--overwrite`를 줍니다.
 - 놓치는 물체가 많으면 `--score 0.3`처럼 점수 기준을 낮춥니다.
 - 클래스가 자주 틀리면 `configs/classes.yaml`의 `prompts` 영어 문장을 고친 뒤 다시 돌립니다.
@@ -153,7 +155,7 @@ python scripts/05_predict.py --model runs/segment/dofbot_seg/weights/best.pt --i
 | 증상 | 해결 |
 |---|---|
 | `no kernel image is available` / GPU 안 보임 | CUDA 12.8 빌드 PyTorch가 아님. `pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128 --force-reinstall` |
-| SAM 3 `401` / `gated repo` | 접근 승인 대기 중이거나 `hf auth login` 안 됨 → `--backend dino_sam2` |
+| SAM 3 `401` / `gated repo` | `hf auth login`을 안 했거나 승인받지 않은 다른 계정으로 로그인함 → 승인받은 계정의 토큰으로 다시 로그인 (급하면 `--backend dino_sam2`) |
 | `Sam3Model` 없음 | `pip install -U transformers` |
 | `CUDA out of memory` | 학습: `--batch 4`. 라벨링: 사진은 한 장씩 처리하니 다른 GPU 프로그램 종료 |
 | 너무 많이/적게 잡힘 | `--score` 조절, `--min-area` / `--max-area` 조절, `configs/classes.yaml` 문장 수정 |

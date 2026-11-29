@@ -40,7 +40,8 @@ def main():
         model_info("facebook/sam3")
         print("SAM 3 접근   : 가능")
     except Exception as e:  # noqa: BLE001
-        print("SAM 3 접근   : 불가 (", e.__class__.__name__, ") → 승인 대기 중이면 --backend dino_sam2 사용")
+        print("SAM 3 접근   : 불가 (", e.__class__.__name__, ") → 승인받은 계정으로 `hf auth login` 했는지 확인 "
+              "(급하면 --backend dino_sam2)")
 
 
 if __name__ == "__main__":
