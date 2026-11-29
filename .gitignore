@@ -6,4 +6,3 @@ runs/
 outputs/
 *.pt
 *.onnx
-data/synth/

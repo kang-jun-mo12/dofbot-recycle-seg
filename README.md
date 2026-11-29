@@ -19,7 +19,8 @@ DOFBOT 로봇팔 분리수거 과제용 물체 인식 모델을 만드는 저장
 ## 바로 학습하기 (라벨 완료 상태)
 
 300장 라벨(1~2단계)은 **이미 끝나 있습니다** (`data/images/*.json`, 사진마다 6종 하나씩 확인됨).
-다른 PC에서는 설치 후 아래 4줄이면 학습까지 갑니다. SAM 3·Hugging Face 로그인은 필요 없습니다.
+합성 사진 750장도 **이미 들어 있습니다** (`data/synth/images/`, 사진 + 라벨 JSON).
+다른 PC에서는 설치 후 아래 2줄이면 학습까지 갑니다. SAM 3·Hugging Face 로그인은 필요 없습니다.
 
 ```powershell
 git clone https://github.com/kang-jun-mo12/dofbot-recycle-seg.git
@@ -27,15 +28,13 @@ cd dofbot-recycle-seg
 powershell -ExecutionPolicy Bypass -File setup_windows.ps1      # 0. 설치 (CUDA 12.8 PyTorch)
 .\.venv\Scripts\Activate.ps1
 
-python scripts/03_build_dataset.py                              # 실제 사진 → train 250 / val 50
-python scripts/03b_synthesize.py                                # 합성 750장 (CPU, 10분 남짓)
-python scripts/03_build_dataset.py --synth data/synth/images    # 합성을 train에 추가 → train 1000 / val 50
+python scripts/03_build_dataset.py --synth data/synth/images    # 실제 250 + 합성 750 → train 1000 / val 50(실제)
 python scripts/04_train.py                                      # yolo11s-seg, 입력 960, batch 자동
 ```
 
 - RTX 5060 Laptop(8 GB) 등 RTX 20 이상은 AMP(혼합 정밀도)가 켜지고, batch는 GPU 메모리 70%에 맞춰 자동으로 정해집니다.
-- 합성 사진은 git에 없고(`data/synth/`), 같은 명령으로 언제든 똑같이 다시 만들어집니다(seed 고정).
-- 합성 효과를 비교하려면 합성 없이(`03_build_dataset.py`만) 한 번, 합성 넣고 한 번 학습해 val 점수를 봅니다.
+- 합성 사진을 새로 만들거나 장수를 바꾸려면 `03b_synthesize.py`를 다시 돌립니다(아래 3-b, 기존 것을 지우고 새로 만듦).
+- 합성 효과를 비교하려면 합성 없이(`python scripts/03_build_dataset.py`만) 한 번, 합성 넣고 한 번 학습해 val 점수를 봅니다.
 
 ## 클래스 (11개: 일반 종류 + 자세/면)
 
@@ -263,7 +262,7 @@ configs/classes.yaml    클래스·색종이·자동 라벨 문장
 configs/labels.txt      검수 도구용 클래스 목록
 configs/board.json      판 다각형·마커 위치 (카메라 고정)
 data/images/            사진 300장 + 라벨 JSON 300개
-data/synth/             합성 사진 (03b가 만듦, git에 안 올라감)
+data/synth/             합성 사진 750장 + 라벨 JSON, 빈 판 배경 (03b가 만듦)
 docs/classification_guide.md   세움/누움/거꾸로 판단 기준 (사람이 정한 규칙)
 dofbot_seg/common.py    공용 함수 (JSON 읽기/쓰기, 마스크→다각형, NMS, 그림)
 dofbot_seg/board.py     판 영역, 판 밖 가리기, 마커 자리
