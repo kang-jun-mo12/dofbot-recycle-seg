@@ -1,0 +1,9 @@
+paper_ball
+carton_standing
+carton_lying
+snack_bag
+vinyl_bundle
+bottle_standing
+bottle_lying
+cup_standing
+cup_lying

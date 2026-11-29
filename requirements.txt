@@ -1,0 +1,9 @@
+# PyTorch(torch, torchvision)는 GPU에 맞는 CUDA판을 setup 스크립트가 먼저 설치합니다.
+transformers>=4.57          # SAM 3 / SAM 2 / Grounding DINO (setup은 최신으로 올림)
+accelerate
+huggingface_hub
+ultralytics>=8.3            # YOLO11-seg 학습
+opencv-python
+pillow
+numpy
+pyyaml

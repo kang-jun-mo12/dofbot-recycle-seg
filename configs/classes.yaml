@@ -1,0 +1,45 @@
+# 클래스 = 일반 종류 + 자세 (상품 이름이 아님 → 다른 팀 물건(Test 2)에도 일반화)
+# 번호(id)는 이 순서 그대로 YOLO 클래스 번호가 됩니다. 순서를 바꾸지 마세요.
+#
+# prompts: 자동 라벨링 때 모델(SAM 3 / Grounding DINO)에 주는 영어 문장.
+#   - 한 클래스에 여러 문장을 줄 수 있고, 가장 점수가 높은 문장의 클래스가 붙습니다.
+#   - 자동 라벨이 자주 틀리면 여기 문장만 고쳐서 다시 돌리면 됩니다.
+# paper: 이 물체를 놓을 색종이 (로봇 작업용 참고 정보)
+
+classes:
+  - name: paper_ball
+    ko: 종이공
+    paper: blue
+    prompts: ["crumpled paper ball", "crumpled white paper"]
+  - name: carton_standing
+    ko: 종이팩 세움
+    paper: blue
+    prompts: ["upright milk carton", "standing juice box"]
+  - name: carton_lying
+    ko: 종이팩 누움
+    paper: blue
+    prompts: ["milk carton lying on its side", "juice box lying flat"]
+  - name: snack_bag
+    ko: 과자봉지
+    paper: green
+    prompts: ["snack bag", "chip bag", "crinkled snack wrapper"]
+  - name: vinyl_bundle
+    ko: 묶은 비닐
+    paper: green
+    prompts: ["tied plastic bag", "crumpled white plastic bag"]
+  - name: bottle_standing
+    ko: 플라스틱병 세움
+    paper: red
+    prompts: ["small upright plastic bottle", "standing yogurt drink bottle"]
+  - name: bottle_lying
+    ko: 플라스틱병 누움
+    paper: red
+    prompts: ["small plastic bottle lying on its side"]
+  - name: cup_standing
+    ko: 플라스틱컵 세움
+    paper: red
+    prompts: ["upright plastic yogurt cup", "empty plastic cup standing"]
+  - name: cup_lying
+    ko: 플라스틱컵 누움
+    paper: red
+    prompts: ["plastic yogurt cup lying on its side", "plastic cup tipped over"]
