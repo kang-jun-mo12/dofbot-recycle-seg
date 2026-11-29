@@ -88,3 +88,11 @@ def crop_box(mask, pad=40):
     ys, xs = np.where(mask)
     H, W = mask.shape
     return (max(0, xs.min() - pad), max(0, ys.min() - pad), min(W, xs.max() + pad + 1), min(H, ys.max() + pad + 1))
+
+
+def board_crop_box(board, margin=120):
+    """mask_outside 가 남기는 영역(판 + margin)을 감싸는 사각형 (x0, y0, x1, y1), 원본 픽셀 좌표.
+    판만 잘라서 학습·예측할 때 씀: mask_outside → 이 사각형으로 자름.
+    잘라 낸 사진의 예측 좌표에 (x0, y0)를 더하면 원본 좌표가 됨"""
+    W, H = board["image_size"]
+    return tuple(int(v) for v in crop_box(board_mask(board, H, W, margin=margin), pad=0))

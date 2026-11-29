@@ -6,3 +6,9 @@ runs/
 outputs/
 *.pt
 *.onnx
+runs_*.log
+!models/*.pt
+*.log
+data/synth_hard/images/
+tail_train.*
+watch_train.*

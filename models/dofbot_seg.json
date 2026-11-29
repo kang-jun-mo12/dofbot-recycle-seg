@@ -1,0 +1,53 @@
+{
+ "model": "yolo11s-seg, 입력 1536, 사진 전체 (판 밖은 회색으로 가림 → dofbot_seg.board.mask_outside)",
+ "train": "실제 240 + 합성 750 (data/synth), batch 3, patience 15",
+ "split": "실제 300장을 10장 묶음 단위로 train/val/test = 8:1:1, 클래스가 가장 고르게 (val/test 각 30장)",
+ "epochs_run": 57,
+ "best_epoch": 42,
+ "eval": {
+  "val": {
+   "mask_map50_95": 0.9638,
+   "mask_map50": 0.9827,
+   "box_map50_95": 0.964,
+   "per_class_mask_map50_95": {
+    "paper_ball": 0.9837,
+    "carton_standing": 0.9927,
+    "carton_lying": 1.0,
+    "snack_bag_front": 0.9894,
+    "snack_bag_back": 0.9893,
+    "vinyl_bundle": 1.0,
+    "bottle_standing": 0.8752,
+    "bottle_lying": 0.8992,
+    "cup_standing": 0.9267,
+    "cup_lying": 0.9452,
+    "cup_upside_down": 1.0
+   }
+  },
+  "test": {
+   "mask_map50_95": 0.9236,
+   "mask_map50": 0.9621,
+   "box_map50_95": 0.9145,
+   "per_class_mask_map50_95": {
+    "paper_ball": 0.996,
+    "carton_standing": 0.9788,
+    "carton_lying": 1.0,
+    "snack_bag_front": 0.9871,
+    "snack_bag_back": 1.0,
+    "vinyl_bundle": 1.0,
+    "bottle_standing": 0.9903,
+    "bottle_lying": 1.0,
+    "cup_standing": 0.901,
+    "cup_lying": 0.839,
+    "cup_upside_down": 0.4675
+   }
+  }
+ },
+ "per_object_conf0.25": {
+  "test": "180개 중 177개 정답. 틀림: 220809 누운 컵→세운 컵. 놓침 2개(220842, 223613)는 클래스는 맞지만 라벨이 컵 일부만 감싸서 IoU<0.5",
+  "val": "180개 중 177개 정답. 틀림: 222025·222031 거꾸로 선 병→bottle_lying, 221228 누운 컵에 vinyl_bundle 중복 예측"
+ },
+ "compared": {
+  "crop1280 (판만 잘라 1280)": "test 175/180, mask mAP50-95 0.922",
+  "full1536 + 약점 합성 500장 (data/synth_hard 설정)": "test 174/180, val 176/180, mask mAP50-95 0.924 → 더 낫지 않아 채택 안 함"
+ }
+}

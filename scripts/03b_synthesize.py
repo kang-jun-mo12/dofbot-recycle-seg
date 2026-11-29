@@ -3,7 +3,7 @@
 
 카메라·판·색종이 3장은 항상 같은 자리에 고정이라는 전제를 씁니다.
   1) 빈 판 배경: 실제 사진들에서 물체 자리를 빼고 픽셀마다 중앙값 → data/synth/background.png (처음 한 번)
-  2) 물체 재료: train 쪽 실제 사진의 라벨 마스크로 물체를 잘라 냄 (val 사진 물체는 절대 안 씀,
+  2) 물체 재료: train 쪽 실제 사진의 라벨 마스크로 물체를 잘라 냄 (val·test 사진 물체는 절대 안 씀,
      check 표시가 붙은 애매한 마스크도 안 씀)
   3) 한 장에 6종을 하나씩, 자세 클래스는 종류 안에서 고르게 뽑아 붙임 → 적은 클래스(거꾸로 컵 등)도 자주 나옴
   4) 조명 바꾸기: 색온도, 밝기·대비·감마, 방향성 명암, 스포트라이트, 그림자, 노이즈, 흐림, JPEG 화질
@@ -43,8 +43,12 @@ from dofbot_seg.common import (ROOT, draw_shapes, ensure_dir, json_path_for, lis
 A = None        # main()에서 채우는 명령줄 옵션
 MARKERS = None  # 마커 자리 마스크 (uint8)
 ONBOARD = None  # 판 영역(경계 여유 포함) — 물체가 판 밖으로 삐져나가지 않게
+INNER_PTS = None  # 판 안쪽 좌표들 (--lying-anywhere)
+POSE_W = {}     # --pose-weights
+BOOST = {}      # --boost-pieces: {"사진#번호": 가중치}
 SYNTH = ROOT / "data" / "synth"
 VAL_LIST = ROOT / "datasets" / "dofbot_seg" / "val_images.txt"
+TEST_LIST = ROOT / "datasets" / "dofbot_seg" / "test_images.txt"   # 있으면 test 사진 물체도 안 씀
 
 KINDS = {   # 종류 → 자세 클래스 (한 장에 종류마다 하나)
     "paper_ball": ["paper_ball"],
@@ -101,14 +105,16 @@ def paper_regions(bg, bmask):
 
 
 # ---------------- 물체 재료 ----------------
-def load_pieces(images, val_names):
+def load_pieces(images, val_names, skip=frozenset()):
     pieces = {c: [] for cs in KINDS.values() for c in cs}
     for p in images:
         if p.name in val_names:
             continue
         d = read_labelme(json_path_for(p))
         img = None
-        for s in d["shapes"]:
+        for si, s in enumerate(d["shapes"]):
+            if f"{p.name}#{si}" in skip:                              # --skip-pieces: 마스크가 물체 일부뿐인 조각 등
+                continue
             # 마스크가 잘못된 것(bad_mask)만 뺌. 자세만 애매했던 check는 사람이 정한 규칙으로 확인했으므로 씀
             desc = s.get("description", "")
             if s["label"] not in pieces or ("bad_mask" in desc and "merged" not in desc):   # 합친 조각은 정상
@@ -123,7 +129,7 @@ def load_pieces(images, val_names):
             m = np.zeros((H, W), np.uint8)
             cv2.fillPoly(m, [pts], 255)
             pieces[s["label"]].append({"img": img[y0:y1, x0:x1].copy(), "mask": m[y0:y1, x0:x1].copy(),
-                                       "center": (x + w / 2, y + h / 2), "src": p.name})
+                                       "center": (x + w / 2, y + h / 2), "src": p.name, "key": f"{p.name}#{si}"})
     return pieces
 
 
@@ -180,21 +186,82 @@ def relight(img, rng, nrng, H, W):
     return out
 
 
+def pick_label(kind, rng):
+    """종류 안에서 자세를 고름. --pose-weights 가 없으면 고르게 → 클래스 균형"""
+    cs = KINDS[kind]
+    if not POSE_W:
+        return rng.choice(cs)                                      # 예전과 같은 난수 순서 (같은 seed → 같은 결과)
+    return rng.choices(cs, weights=[POSE_W.get(c, 1.0) for c in cs])[0]
+
+
+def rel(v):
+    """meta.json 에 PC 경로가 남지 않게 저장소 안 경로는 상대 경로로"""
+    try:
+        return Path(v).resolve().relative_to(ROOT).as_posix() if isinstance(v, str) and Path(v).exists() else v
+    except ValueError:
+        return v
+
+
+def pick_piece(lst, rng):
+    """--boost-pieces 에 있는 조각(모델이 틀린 물체)은 더 자주 뽑음"""
+    if not BOOST:
+        return rng.choice(lst)                                     # 예전과 같은 난수 순서
+    return rng.choices(lst, weights=[BOOST.get(pc["key"], 1.0) for pc in lst])[0]
+
+
 def synth_one(bg, bmask, inner, near, pieces, rng, nrng):
     H, W = bg.shape[:2]
     canvas = bg.astype(np.float32)
     occ = MARKERS.copy()                                           # 판 모서리 마커 위에는 안 놓음
+    objocc = np.zeros((H, W), np.uint8)                            # 이미 놓은 물체 자리
+    touch = A.touch > 0 and rng.random() < A.touch                 # 이 사진은 물체끼리 맞닿게 놓음
+    kgap = np.ones((2 * A.touch_gap + 1, 2 * A.touch_gap + 1), np.uint8)
+    k1 = np.ones((3, 3), np.uint8)
+    placed = []                                                    # (cx, cy, 반지름)
     shapes, used = [], []
     sdx, sdy = rng.uniform(-14, 14), rng.uniform(4, 16)            # 그림자 방향 (한 장 안에서 같게)
     sdark = rng.uniform(0.2, 0.45)
     k6 = np.ones((13, 13), np.uint8)
+    def paste(pc, label, im, m, x0, y0, X0, Y0, X1, Y1, loc):
+        h, w = m.shape
+        # 그림자 (판 위에 부드럽게, 한 장 안에서 같은 방향)
+        M = np.float32([[1, 0, sdx], [0, 1, sdy]])
+        sh = cv2.warpAffine(loc.astype(np.float32), M, (X1 - X0, Y1 - Y0))
+        sh = cv2.GaussianBlur(sh, (0, 0), 9) * (1 - loc)
+        canvas[Y0:Y1, X0:X1] *= (1 - sdark * sh)[..., None]
+        # 물체 (가장자리만 살짝 섞음)
+        a = cv2.GaussianBlur((m > 0).astype(np.float32), (5, 5), 0)
+        a = np.maximum(a, cv2.erode((m > 0).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(np.float32))
+        roi = canvas[y0:y0 + h, x0:x0 + w]
+        canvas[y0:y0 + h, x0:x0 + w] = roi * (1 - a[..., None]) + im.astype(np.float32) * a[..., None]
+        occ[Y0:Y1, X0:X1] |= loc
+        objocc[Y0:Y1, X0:X1] |= loc
+        placed.append((x0 + w / 2, y0 + h / 2, max(w, h) / 2))
+        full = np.zeros((H, W), np.uint8)
+        full[y0:y0 + h, x0:x0 + w] = (m > 0)
+        poly = mask_to_polygon(full)
+        if poly:
+            shapes.append({"label": label, "points": poly, "source": f"synth:{pc['src']}"})
+            used.append(pc["src"])
+
     for kind in PLACE_ORDER:
-        label = rng.choice(KINDS[kind])                            # 종류 안에서 자세를 고르게 → 클래스 균형
-        for _ in range(60):
-            pc = rng.choice(pieces[label])
+        label = pick_label(kind, rng)
+        fallback = None                                            # 맞닿는 자리를 못 찾으면 대신 놓을 자리
+        done = False
+        for _ in range(150 if touch and placed else 60):
+            pc = pick_piece(pieces[label], rng)
             im, m = transform(pc, label, rng)
             h, w = m.shape
-            if label in UPRIGHT:
+            if touch and placed and label not in UPRIGHT:         # 이미 놓은 물체 바로 옆 (맞닿게)
+                ox, oy, orad = rng.choice(placed)
+                d = (orad + max(w, h) / 2) * rng.uniform(0.55, 1.0)
+                a_ = rng.uniform(0, 2 * math.pi)
+                cx, cy = ox + d * math.cos(a_), oy + d * math.sin(a_)
+            elif label in LYING and A.lying_anywhere > 0 and rng.random() < A.lying_anywhere:
+                ys, xs = INNER_PTS                                 # 판 아무 데나 (가장자리 포함)
+                j = rng.randrange(len(xs))
+                cx, cy = xs[j], ys[j]
+            elif label in UPRIGHT:
                 r_ = rng.uniform(0, A.upright_shift)
                 a_ = rng.uniform(0, 2 * math.pi)
                 cx, cy = pc["center"][0] + r_ * math.cos(a_), pc["center"][1] + r_ * math.sin(a_)
@@ -215,35 +282,37 @@ def synth_one(bg, bmask, inner, near, pieces, rng, nrng):
             X0, Y0, X1, Y1 = max(0, x0 - pad), max(0, y0 - pad), min(W, x0 + w + pad), min(H, y0 + h + pad)
             loc = np.zeros((Y1 - Y0, X1 - X0), np.uint8)
             loc[y0 - Y0:y0 - Y0 + h, x0 - X0:x0 - X0 + w] = (m > 0)
-            if np.logical_and(cv2.dilate(loc, k6), occ[Y0:Y1, X0:X1]).any():   # 다른 물체와 겹치지 않게
+            if not touch:
+                if np.logical_and(cv2.dilate(loc, k6), occ[Y0:Y1, X0:X1]).any():   # 다른 물체와 겹치지 않게
+                    continue
+                if np.logical_and(loc, ~ONBOARD[Y0:Y1, X0:X1]).any():   # 물체 전체가 판 위에 있어야 함
+                    continue
+                paste(pc, label, im, m, x0, y0, X0, Y0, X1, Y1, loc)
+                done = True
+                break
+            # 맞닿기 모드: 마커와는 띄우고, 물체끼리는 겹치지 않되 touch_gap 안으로 붙임
+            if np.logical_and(loc, ~ONBOARD[Y0:Y1, X0:X1]).any():
                 continue
-            if np.logical_and(loc, ~ONBOARD[Y0:Y1, X0:X1]).any():   # 물체 전체가 판 위에 있어야 함
+            if np.logical_and(cv2.dilate(loc, k6), MARKERS[Y0:Y1, X0:X1]).any():
                 continue
-            # 그림자 (판 위에 부드럽게, 한 장 안에서 같은 방향)
-            M = np.float32([[1, 0, sdx], [0, 1, sdy]])
-            sh = cv2.warpAffine(loc.astype(np.float32), M, (X1 - X0, Y1 - Y0))
-            sh = cv2.GaussianBlur(sh, (0, 0), 9) * (1 - loc)
-            canvas[Y0:Y1, X0:X1] *= (1 - sdark * sh)[..., None]
-            # 물체 (가장자리만 살짝 섞음)
-            a = cv2.GaussianBlur((m > 0).astype(np.float32), (5, 5), 0)
-            a = np.maximum(a, cv2.erode((m > 0).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(np.float32))
-            roi = canvas[y0:y0 + h, x0:x0 + w]
-            canvas[y0:y0 + h, x0:x0 + w] = roi * (1 - a[..., None]) + im.astype(np.float32) * a[..., None]
-            occ[Y0:Y1, X0:X1] |= loc
-            full = np.zeros((H, W), np.uint8)
-            full[y0:y0 + h, x0:x0 + w] = (m > 0)
-            poly = mask_to_polygon(full)
-            if poly:
-                shapes.append({"label": label, "points": poly, "source": f"synth:{pc['src']}"})
-                used.append(pc["src"])
-            break
+            if np.logical_and(cv2.dilate(loc, k1), objocc[Y0:Y1, X0:X1]).any():
+                continue
+            cand = (pc, label, im, m, x0, y0, X0, Y0, X1, Y1, loc)
+            if not placed or np.logical_and(cv2.dilate(loc, kgap), objocc[Y0:Y1, X0:X1]).any():
+                paste(*cand)
+                done = True
+                break
+            if fallback is None:
+                fallback = cand
+        if not done and fallback is not None:
+            paste(*fallback)
     out = relight(np.clip(canvas, 0, 255).astype(np.uint8), rng, nrng, H, W)
     out[~bmask] = FILL
     return out, shapes, used
 
 
 def main():
-    global A, MARKERS, ONBOARD
+    global A, MARKERS, ONBOARD, INNER_PTS, POSE_W, BOOST
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--images", default=str(ROOT / "data" / "images"))
     ap.add_argument("--out", default=str(SYNTH / "images"))
@@ -254,11 +323,28 @@ def main():
     ap.add_argument("--near", type=int, default=260, help="납작한 물체: 색종이에서 이 거리(px) 안에 놓음")
     ap.add_argument("--refresh-bg", action="store_true", help="빈 판 배경을 다시 만듦")
     ap.add_argument("--preview", type=int, default=8, help="outputs/synth_preview/ 에 라벨 그린 그림 N장")
+    ap.add_argument("--prefix", default="synth", help="파일 이름 앞부분 (합성 폴더를 여러 개 같이 쓸 때 겹치지 않게)")
+    # 약점 보강용 (기본값이면 예전과 똑같이 만듦)
+    ap.add_argument("--touch", type=float, default=0.0,
+                    help="물체끼리 맞닿게 놓는 사진 비율 (0~1). 맞닿은 물체를 한 덩어리로 묶는 실수 보강")
+    ap.add_argument("--touch-gap", type=int, default=10, help="맞닿음으로 치는 물체 사이 최대 간격(px)")
+    ap.add_argument("--pose-weights", default="",
+                    help="자세 뽑는 가중치, 예: cup_upside_down=3,cup_lying=2 (안 적은 클래스는 1)")
+    ap.add_argument("--lying-anywhere", type=float, default=0.0,
+                    help="누운 물체를 원래 자리 근처 대신 판 아무 데나(가장자리 포함) 놓는 비율 (0~1)")
+    ap.add_argument("--skip-pieces", default=None,
+                    help="재료에서 뺄 조각 목록 파일 (한 줄에 '사진이름#물체번호', 예: 20261127_220842.jpg#3)")
+    ap.add_argument("--boost-pieces", default=None,
+                    help="더 자주 쓸 조각 목록 파일 (한 줄에 '사진이름#물체번호' [가중치]). 02b의 label_audit_hard.txt 등")
+    ap.add_argument("--boost", type=float, default=4.0, help="--boost-pieces 조각의 기본 가중치 (다른 조각은 1)")
     A = ap.parse_args()
+    POSE_W = {k: float(v) for k, v in (kv.split("=") for kv in A.pose_weights.split(",") if kv)}
 
     if not VAL_LIST.exists():
         raise SystemExit("val 목록이 없습니다. 먼저 python scripts/03_build_dataset.py 를 실행하세요.")
     val_names = set(VAL_LIST.read_text(encoding="utf-8").split())
+    if TEST_LIST.exists():
+        val_names |= set(TEST_LIST.read_text(encoding="utf-8").split())
     images = [p for p in list_images(A.images) if json_path_for(p).exists()]
     bg_path = SYNTH / "background.png"
     bg = cv2.imread(str(bg_path)) if bg_path.exists() and not A.refresh_bg else make_background(images)
@@ -276,8 +362,20 @@ def main():
     kk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * A.near + 1, 2 * A.near + 1))
     near_m = cv2.dilate(near_m, kk).astype(bool) & inner
     near = np.nonzero(near_m)
+    INNER_PTS = np.nonzero(inner)
 
-    pieces = load_pieces(images, val_names)
+    skip = frozenset()
+    if A.skip_pieces:
+        skip = frozenset(l.split()[0] for l in Path(A.skip_pieces).read_text(encoding="utf-8").splitlines() if l.strip())
+        print(f"재료에서 뺄 조각 {len(skip)}개 ({A.skip_pieces})")
+    pieces = load_pieces(images, val_names, skip)
+    if A.boost_pieces:
+        for l in Path(A.boost_pieces).read_text(encoding="utf-8").splitlines():
+            v = l.split("//")[0].split()
+            if v:
+                BOOST[v[0]] = float(v[1]) if len(v) > 1 else A.boost
+        hit = sum(1 for v in pieces.values() for pc in v if pc["key"] in BOOST)
+        print(f"더 자주 쓸 조각 {hit}/{len(BOOST)}개 ({A.boost_pieces}, val/test·제외 조각은 재료에 없어서 빠짐)")
     print("재료(train 실제 사진에서):", {k: len(v) for k, v in pieces.items()})
     if any(len(v) == 0 for v in pieces.values()):
         raise SystemExit("재료가 없는 클래스가 있습니다.")
@@ -294,7 +392,7 @@ def main():
     n_short = 0
     for i in range(A.n):
         img, shapes, used = synth_one(bg, bmask, inner, near, pieces, rng, nrng)
-        p = out / f"synth_{i:05d}.jpg"
+        p = out / f"{A.prefix}_{i:05d}.jpg"
         cv2.imwrite(str(p), img, [cv2.IMWRITE_JPEG_QUALITY, rng.randint(75, 97)])
         write_labelme(p, shapes, H, W, extra={"synthetic": True, "sources": used, "reviewed": True})
         for s in shapes:
@@ -306,8 +404,9 @@ def main():
             cv2.imwrite(str(Path(prev) / p.name), cv2.resize(vis, (W // 2, H // 2)))
         if (i + 1) % 100 == 0:
             print(f"  {i + 1}/{A.n}")
-    (SYNTH / "meta.json").write_text(json.dumps({"n": A.n, "seed": A.seed, "val_excluded": sorted(val_names)},
-                                                indent=1), encoding="utf-8")
+    (out.parent / "meta.json").write_text(json.dumps({"n": A.n, "seed": A.seed, "val_excluded": sorted(val_names),
+                                                      "options": {k: rel(v) for k, v in vars(A).items()}},
+                                                     indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"합성 {A.n}장 -> {out}" + (f"  (자리가 없어 6종을 다 못 놓은 사진 {n_short}장)" if n_short else ""))
     for n in names:
         print(f"  {n:16s} {cnt[n]}")

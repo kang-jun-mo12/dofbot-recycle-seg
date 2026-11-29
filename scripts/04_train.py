@@ -35,7 +35,7 @@ def main():
     ap.add_argument("--batch", default="auto", help="auto = GPU 메모리 70%%에 맞춤, 또는 숫자 (예: 8)")
     ap.add_argument("--vram-cap", type=float, default=0.95,
                     help="GPU 메모리 중 이 비율까지만 씀 (Windows에서 시스템 RAM으로 넘쳐 느려지는 것 방지). 0이면 끔")
-    ap.add_argument("--patience", type=int, default=40, help="이만큼 좋아지지 않으면 조기 종료")
+    ap.add_argument("--patience", type=int, default=15, help="이만큼 epoch 동안 val 점수가 좋아지지 않으면 조기 종료")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--name", default="dofbot_seg")
     ap.add_argument("--device", default=None, help="예: 0 (첫 GPU), cpu")
@@ -63,16 +63,26 @@ def main():
     best = ROOT / "runs" / "segment" / a.name / "weights" / "best.pt"
     print(f"\n학습 끝. 모델: {best}")
     m = YOLO(str(best))
-    r = m.val(data=a.data, imgsz=a.imgsz, split="val", project=str(ROOT / "runs" / "segment"),
-              name=a.name + "_val", exist_ok=True)
-    try:
-        print(f"val mask mAP50-95 = {r.seg.map:.3f}, mAP50 = {r.seg.map50:.3f}")
+    import yaml
+    splits = ["val"] + (["test"] if "test" in yaml.safe_load(Path(a.data).read_text(encoding="utf-8")) else [])
+    data_rel = Path(a.data).resolve()
+    data_rel = data_rel.relative_to(ROOT).as_posix() if data_rel.is_relative_to(ROOT) else a.data   # PC 경로가 남지 않게
+    summary = {"model": a.model, "imgsz": a.imgsz, "data": data_rel}
+    for split in splits:
+        r = m.val(data=a.data, imgsz=a.imgsz, split=split, project=str(ROOT / "runs" / "segment"),
+                  name=f"{a.name}_{split}", exist_ok=True)
         names = r.names
+        per_class = {names[int(c)]: round(float(r.seg.maps[int(c)]), 4) for c in r.seg.ap_class_index}
+        summary[split] = {"mask_map50_95": round(float(r.seg.map), 4), "mask_map50": round(float(r.seg.map50), 4),
+                          "box_map50_95": round(float(r.box.map), 4), "per_class_mask_map50_95": per_class}
+        print(f"\n[{split}] mask mAP50-95 = {r.seg.map:.3f}, mAP50 = {r.seg.map50:.3f}")
         print("클래스별 mask mAP50-95:")
-        for i, c in enumerate(r.seg.ap_class_index):
-            print(f"  {names[int(c)]:16s} {r.seg.maps[int(c)]:.3f}")
-    except (AttributeError, IndexError):
-        pass
+        for n, v in per_class.items():
+            print(f"  {n:16s} {v:.3f}")
+    import json
+    out = ROOT / "runs" / "segment" / a.name / "eval.json"
+    out.write_text(json.dumps(summary, indent=1, ensure_ascii=False), encoding="utf-8")
+    print(f"평가 요약 -> {out}  (혼동 행렬: runs/segment/{a.name}_<split>/confusion_matrix.png)")
     print("다음: python scripts/05_predict.py --model", best, "--images data/images --vis")
 
 
