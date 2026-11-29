@@ -18,15 +18,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from dofbot_seg.common import ROOT, draw_shapes, ensure_dir, json_path_for, list_images, load_classes, read_labelme  # noqa: E402
 
 
+SUFFIXES = ("_standing", "_lying", "_upside_down", "_front", "_back")
+
+
+def kind_of(label):
+    """클래스 이름에서 자세·면을 뗀 물체 종류 (예: cup_upside_down → cup)"""
+    for suf in SUFFIXES:
+        if label.endswith(suf):
+            return label[: -len(suf)]
+    return label
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--images", default=str(ROOT / "data" / "images"))
     ap.add_argument("--preview", action="store_true")
+    ap.add_argument("--one-each", action="store_true",
+                    help="사진마다 물체 종류(자세·면 무시)가 하나씩만 있는지 검사 (우리 촬영처럼 종류별 1개씩 놓은 경우)")
     a = ap.parse_args()
     classes = load_classes()
     names = [c["name"] for c in classes]
     ko = {c["name"]: c["ko"] for c in classes}
     cnt, bad, missing, empty, auto_only = Counter(), Counter(), [], [], 0
+    all_kinds, odd = {kind_of(n) for n in names}, []
     imgs = list_images(a.images)
     prev = ensure_dir(ROOT / "outputs" / "label_preview") if a.preview else None
     for p in imgs:
@@ -42,6 +56,12 @@ def main():
             auto_only += 1
         for s in shapes:
             (cnt if s["label"] in names else bad)[s["label"]] += 1
+        if a.one_each:
+            kinds = Counter(kind_of(s["label"]) for s in shapes)
+            wrong = {k: v for k, v in kinds.items() if v != 1}
+            missing_kinds = sorted(all_kinds - set(kinds))
+            if wrong or missing_kinds:
+                odd.append((p.name, wrong, missing_kinds))
         if prev:
             img = cv2.imread(str(p))
             out = draw_shapes(img, shapes, names)
@@ -55,6 +75,10 @@ def main():
         print("\n!! 클래스 목록에 없는 이름 (오타 - 고쳐야 학습에 들어감):", dict(bad))
     if missing[:10]:
         print("\n라벨 없는 사진 예:", missing[:10])
+    if a.one_each:
+        print(f"\n종류별 1개씩 검사: 어긋난 사진 {len(odd)}장")
+        for name, wrong, miss in odd:
+            print(f"  {name}: " + (f"개수 이상 {wrong} " if wrong else "") + (f"없음 {miss}" if miss else ""))
     if prev:
         print(f"\n확인용 그림 -> {prev}")
 

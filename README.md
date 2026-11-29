@@ -6,16 +6,41 @@ DOFBOT 로봇팔 분리수거 과제용 물체 인식 모델을 만드는 저장
 
 ```
 0. 설치          setup_windows.ps1 / setup_linux.sh
-1. 자동 라벨링   scripts/01_autolabel.py      SAM 3 (또는 Grounding DINO + SAM 2.1 Large)
+1. 자동 라벨링   scripts/01_autolabel.py      SAM 3로 판 위 물체 영역(마스크) 찾기
+   클래스 분류   scripts/01b_make_sheets.py   물체별 확인 시트 → Claude가 클래스 판단
+                 scripts/01c_apply_labels.py  판단 결과(outputs/claude_labels.csv)를 JSON에 적용
 2. 검수          X-AnyLabeling 또는 labelme   + scripts/02_check_labels.py
 3. 데이터셋      scripts/03_build_dataset.py  LabelMe JSON → YOLO-seg, train/val 나누기
+   합성(선택)    scripts/03b_synthesize.py    빈 판에 물체 잘라 붙이기 + 조명 바꾸기 → train에 추가
 4. 학습          scripts/04_train.py          YOLO11-seg
 5. 예측·초벌     scripts/05_predict.py        결과 확인 / 새 사진에 초벌 라벨
 ```
 
-## 클래스 (9개: 일반 종류 + 자세)
+## 바로 학습하기 (라벨 완료 상태)
+
+300장 라벨(1~2단계)은 **이미 끝나 있습니다** (`data/images/*.json`, 사진마다 6종 하나씩 확인됨).
+다른 PC에서는 설치 후 아래 4줄이면 학습까지 갑니다. SAM 3·Hugging Face 로그인은 필요 없습니다.
+
+```powershell
+git clone https://github.com/kang-jun-mo12/dofbot-recycle-seg.git
+cd dofbot-recycle-seg
+powershell -ExecutionPolicy Bypass -File setup_windows.ps1      # 0. 설치 (CUDA 12.8 PyTorch)
+.\.venv\Scripts\Activate.ps1
+
+python scripts/03_build_dataset.py                              # 실제 사진 → train 250 / val 50
+python scripts/03b_synthesize.py                                # 합성 750장 (CPU, 10분 남짓)
+python scripts/03_build_dataset.py --synth data/synth/images    # 합성을 train에 추가 → train 1000 / val 50
+python scripts/04_train.py                                      # yolo11s-seg, 입력 960, batch 자동
+```
+
+- RTX 5060 Laptop(8 GB) 등 RTX 20 이상은 AMP(혼합 정밀도)가 켜지고, batch는 GPU 메모리 70%에 맞춰 자동으로 정해집니다.
+- 합성 사진은 git에 없고(`data/synth/`), 같은 명령으로 언제든 똑같이 다시 만들어집니다(seed 고정).
+- 합성 효과를 비교하려면 합성 없이(`03_build_dataset.py`만) 한 번, 합성 넣고 한 번 학습해 val 점수를 봅니다.
+
+## 클래스 (11개: 일반 종류 + 자세/면)
 
 상품 이름이 아니라 **종류 + 자세**로 나눴습니다. 다른 팀 물건(Test 2)에도 통하도록 하기 위해서입니다.
+과자봉지는 자세 대신 **앞/뒤 면**으로 나눕니다.
 번호는 YOLO 클래스 번호입니다. 설정 파일은 `configs/classes.yaml`입니다.
 
 | 번호 | 클래스 | 뜻 | 놓을 색종이 | 우리 물건 예 |
@@ -23,23 +48,33 @@ DOFBOT 로봇팔 분리수거 과제용 물체 인식 모델을 만드는 저장
 | 0 | `paper_ball` | 종이공 | 파랑 | 구긴 종이 |
 | 1 | `carton_standing` | 종이팩 세움 | 파랑 | 피크닉 |
 | 2 | `carton_lying` | 종이팩 누움 | 파랑 | 피크닉 |
-| 3 | `snack_bag` | 과자봉지 (앞/뒤 구분 없음) | 초록 | 초코파이 |
-| 4 | `vinyl_bundle` | 묶은 비닐 | 초록 | 비닐 |
-| 5 | `bottle_standing` | 플라스틱병 세움 | 빨강 | 야쿠르트 |
-| 6 | `bottle_lying` | 플라스틱병 누움 | 빨강 | 야쿠르트 |
-| 7 | `cup_standing` | 플라스틱컵 세움 | 빨강 | 요플레 |
-| 8 | `cup_lying` | 플라스틱컵 누움 | 빨강 | 요플레 |
+| 3 | `snack_bag_front` | 과자봉지 앞면 (빨간 바탕에 흰 글씨) | 초록 | 초코파이 |
+| 4 | `snack_bag_back` | 과자봉지 뒷면 (베이지·빨강 반반) | 초록 | 초코파이 |
+| 5 | `vinyl_bundle` | 묶은 비닐 | 초록 | 비닐 |
+| 6 | `bottle_standing` | 플라스틱병 세움 | 빨강 | 야쿠르트 |
+| 7 | `bottle_lying` | 플라스틱병 누움 | 빨강 | 야쿠르트 |
+| 8 | `cup_standing` | 플라스틱컵 세움 (입구가 위) | 빨강 | 요플레 |
+| 9 | `cup_lying` | 플라스틱컵 누움 | 빨강 | 요플레 |
+| 10 | `cup_upside_down` | 플라스틱컵 거꾸로 세움 (입구가 아래) | 빨강 | 요플레 |
+
+세움/누움 판단 기준(어안 렌즈라 서 있어도 기울어 보이는 문제 등)은 [docs/classification_guide.md](docs/classification_guide.md)에 정리돼 있습니다.
 
 ## 데이터
 
 - `data/images/`: 사진 300장, 2592×1944 JPEG(카메라 원본, 재압축 없음). 2026-11-27 촬영.
 - 카메라: OV5647, 로봇 옆에 고정, 검은 판을 비스듬히 위에서 내려다봄(어안 렌즈).
 - 판 네 모서리에 ArUco 마커(4X4, 12·13·19·21번)가 있고, 색종이 3장(파랑·빨강·초록)이 놓여 있습니다.
-- 라벨(JSON)은 아직 없습니다. 1단계에서 만들어집니다.
+- 라벨: `data/images/*.json` (LabelMe 형식, 300장 완료). SAM 3로 영역을 찾고 Claude가 클래스를 정한 뒤,
+  사람이 정한 자세 규칙(`docs/classification_guide.md`)으로 전부 다시 확인했습니다.
+  - 판 위 물체만 라벨 (판 밖은 학습·예측 때 회색으로 가림). 사진마다 6종이 하나씩 있음.
+  - 클래스별 물체 수: 종이공·비닐 300, 종이팩 세움 166 / 누움 134, 과자봉지 앞 179 / 뒤 121,
+    병 세움 176 / 누움 124, 컵 세움 123 / 누움 131 / 거꾸로 46
+  - 거꾸로 선 종이팩·병은 `_standing`으로 셈 (사람이 정함).
+- 판 위치: `configs/board.json` (마커로 구한 판 다각형, 카메라·판·색종이 3장은 늘 같은 자리에 고정).
 
 ---
 
-## 0. 설치 (RTX 5070 Ti 기준)
+## 0. 설치 (RTX 50 시리즈 기준: 5060 Laptop, 5070 Ti 등)
 
 준비물: Python 3.10~3.12, 최신 NVIDIA 드라이버, git
 
@@ -56,7 +91,7 @@ Linux라면 `bash setup_linux.sh`를 실행합니다.
 - **CUDA 12.8 빌드 PyTorch**를 설치합니다. RTX 50 시리즈(Blackwell)는 이 빌드가 필요합니다.
 - 나머지 패키지를 설치하고 `scripts/00_check_env.py`로 확인합니다.
 
-확인 결과에 `GPU: NVIDIA GeForce RTX 5070 Ti (sm_120)`과 `GPU 연산 시험: OK`가 나오면 됩니다.
+확인 결과에 `GPU: NVIDIA GeForce RTX 50xx ... (sm_120)`과 `GPU 연산 시험: OK`가 나오면 됩니다.
 
 **SAM 3: Hugging Face 로그인만 하면 됩니다.**
 `facebook/sam3` 접근은 2026-11-27에 **승인 완료**됐습니다(승인받은 Hugging Face 계정으로 로그인해야 함).
@@ -73,10 +108,15 @@ Linux라면 `bash setup_linux.sh`를 실행합니다.
 ## 1. 자동 라벨링 (초벌)
 
 ```powershell
-python scripts/01_autolabel.py --limit 10 --preview   # 먼저 10장만 시험
-python scripts/01_autolabel.py                        # 전체 (SAM 3)
+python scripts/01_autolabel.py --board --limit 10 --preview   # 먼저 10장만 시험
+python scripts/01_autolabel.py --board                        # 전체 (SAM 3, 판 위 물체만)
+python scripts/01_autolabel.py --board --add-missing --only 20261127_220849.jpg   # 놓친 물체만 덧붙이기
 ```
 
+- `--board`: 판 네 모서리 ArUco 마커(12·13·19·21번)로 판 영역을 구해(`configs/board.json`, 처음 한 번 자동 생성)
+  판 위 물체만 라벨합니다. 판 부분만 잘라서 SAM 3에 넣어 마스크도 더 정밀해지고, 마커 자리에 잡힌 것은 버립니다.
+- `--add-missing`: 이미 분류·검수한 라벨은 그대로 두고, 기존 물체와 안 겹치는 새 검출만 뒤에 덧붙입니다.
+- GTX 1650처럼 bf16이 없는 GPU는 자동으로 `mixed`(큰 부분만 fp16) 정밀도를 씁니다. 전부 fp16이면 마스크가 비어 버립니다.
 - 결과는 사진 옆에 같은 이름의 JSON(LabelMe / X-AnyLabeling 형식)으로 생깁니다.
 - `--preview`를 주면 `outputs/autolabel_preview/`에 확인용 그림이 저장됩니다.
 - 기본은 SAM 3입니다. 비교해 보고 싶거나 SAM 3가 안 될 때는 `--backend dino_sam2`를 씁니다. Grounding DINO로 박스를 찾고 SAM 2.1 Large로 자르며, 승인이 필요 없습니다.
@@ -84,14 +124,33 @@ python scripts/01_autolabel.py                        # 전체 (SAM 3)
 - 놓치는 물체가 많으면 `--score 0.3`처럼 점수 기준을 낮춥니다.
 - 클래스가 자주 틀리면 `configs/classes.yaml`의 `prompts` 영어 문장을 고친 뒤 다시 돌립니다.
 
-자동 라벨은 **초벌**입니다. 특히 세움/누움 자세는 자주 틀리니 2단계에서 꼭 확인하세요.
+SAM 3는 물체 **영역**은 잘 찾지만 **클래스(특히 세움/누움)는 거의 못 맞힙니다.** 그래서 클래스는 따로 정합니다.
+
+### 1-b. 클래스 분류 (Claude)
+
+```powershell
+python scripts/01b_make_sheets.py --skip-done     # 아직 분류 안 된 사진의 확인 시트 → outputs/sheets/
+# Claude가 시트를 보고 docs/classification_guide.md 기준으로 outputs/claude_labels.csv 를 채움
+python scripts/01c_apply_labels.py --preview      # CSV를 JSON에 적용 → outputs/label_preview/
+python scripts/02_check_labels.py --one-each      # 사진마다 물체 종류가 하나씩인지 검사
+```
+
+- 시트 한 장 = 사진 한 장: 위는 판 전체 + 물체 번호, 아래는 물체별 확대 조각.
+- CSV 한 줄 = `사진,번호,클래스,메모`. 클래스가 `none`이면 그 물체를 지웁니다(마커·손 등).
+  메모가 `check`/`bad_mask`로 시작하면 JSON에 검수 표시(`flags.check`)가 붙습니다.
+- 같은 물체가 두 조각으로 잡히면(컵 몸통/테두리 등) 둘 다 같은 클래스로 적으면 됩니다.
+  `01c`가 서로 붙어 있는 같은 종류 조각을 하나로 합칩니다. 한 번 적용한 사진은 번호가 바뀌므로 다시 적용하지 않습니다.
+- `--one-each`에서 어떤 종류가 빠진 사진은 `01_autolabel.py --board --add-missing --score 0.3 --only <사진들>`로
+  다시 찾고(기존 라벨 유지, 새 물체는 번호 뒤에 붙음), 새 번호만 CSV에 추가합니다.
+- 판단 기준(어안 렌즈라 서 있어도 기울어 보임 등)은 [docs/classification_guide.md](docs/classification_guide.md).
+  사람이 고쳐 준 사례를 계속 추가합니다.
 
 ## 2. 검수 (사람)
 
 **추천: X-AnyLabeling** (SAM 클릭으로 마스크를 고칠 수 있음)
 1. https://github.com/CVHub520/X-AnyLabeling/releases 에서 GPU판을 받습니다.
 2. 열기 → 폴더 → `data/images`를 열면 JSON 라벨이 함께 뜹니다.
-3. 라벨 목록은 `configs/labels.txt`의 9개 이름만 씁니다.
+3. 라벨 목록은 `configs/labels.txt`의 11개 이름만 씁니다.
 
 **대안: labelme** (pip로 바로 설치)
 
@@ -101,7 +160,8 @@ labelme data/images --labels configs/labels.txt --nodata --autosave
 ```
 
 **사진마다 확인할 것**
-1. **빠진 물체**가 없는가: 사진에 보이는 우리 종류의 물체는 판 밖(옆 책상 등)에 있어도 **모두** 라벨합니다. 라벨이 없으면 YOLO가 "물체 아님"으로 배웁니다.
+1. **빠진 물체**가 없는가: **판 위** 물체는 모두 라벨합니다. 판 밖(옆 책상 등)은 라벨하지 않습니다.
+   대신 3단계에서 판 밖을 회색으로 가려서 학습하므로, YOLO가 "판 밖의 컵 = 물체 아님"으로 잘못 배우지 않습니다.
 2. **합쳐진 물체**가 없는가: 붙어 있는 두 물체는 반드시 따로 나눕니다.
 3. **물체 일부만** 잡히지 않았는가: 종이팩 윗면만 잡히는 경우 등을 봅니다.
 4. **클래스와 자세**가 맞는가: 세움/누움을 확인합니다.
@@ -122,16 +182,50 @@ python scripts/03_build_dataset.py          # val 15%, 결과: datasets/dofbot_s
 
 JSON이 있는 사진만 들어갑니다. 실행할 때마다 `datasets/`를 새로 만들고, 원본 `data/images`는 건드리지 않습니다.
 
+- **판 밖 가리기(기본)**: 판 밖을 회색(114)으로 칠해 넣습니다. 예측(`05_predict.py`)도 기본으로 똑같이 가립니다.
+  로봇 쪽 코드에서 이 모델을 쓸 때도 `dofbot_seg.board.mask_outside()`로 똑같이 가린 뒤 넣어야 합니다.
+  좌표는 원본 사진 그대로입니다. 판 밖 물체까지 라벨했다면 `--no-mask`.
+- **묶음 나누기(기본 `--group 10`)**: 연속 촬영이라 이웃 사진이 거의 같아서, 10장씩 묶어 묶음 단위로 train/val을 나눕니다.
+  사진 단위로 섞으면 val 점수가 실제보다 높게 나옵니다.
+- **클래스 고르게(기본)**: `--seed`를 안 주면 모든 클래스가 val에 가장 고르게 들어가는 seed를 자동으로 고릅니다
+  (자세별 사진이 몇 구간에 몰려 있어서, 아무 seed나 쓰면 val에 거꾸로 컵이 1개뿐일 수 있음).
+
+## 3-b. 합성 데이터로 늘리기 (선택)
+
+카메라·판·색종이 3장이 항상 같은 자리에 고정이라는 점을 이용해, 실제 사진에서 잘라 낸 물체를
+빈 판 위에 다시 붙여 사진을 늘립니다.
+
+```powershell
+python scripts/03_build_dataset.py                              # 먼저 실제 사진으로 (val 목록 생성)
+python scripts/03b_synthesize.py                                # 합성 750장 -> data/synth/images/
+python scripts/03_build_dataset.py --synth data/synth/images    # 합성 사진을 train에만 추가
+```
+
+- 빈 판 배경은 실제 사진들에서 물체 자리를 뺀 픽셀별 중앙값입니다(`data/synth/background.png`, 처음 한 번).
+- 한 장에 6종을 하나씩 놓고, 자세 클래스는 종류 안에서 고르게 뽑습니다. 그래서 적은 클래스(거꾸로 컵 등)도 자주 나옵니다.
+- 조명: 색온도, 밝기·대비·감마, 한쪽이 밝은 명암, 스포트라이트·그늘, 물체 그림자, 노이즈, 흐림, JPEG 화질을 바꿉니다.
+- 어안 렌즈라 서 있는 물체는 자리에 따라 기울어 보이는 방향이 다릅니다. 그래서 서 있는/거꾸로 선 물체는
+  돌리지 않고 원래 자리 근처(150px)로만 옮깁니다. 누운 물체는 ±30°, 납작한 물체는 마음대로 돌려 색종이 근처에 놓습니다.
+- 물체끼리, 그리고 판 모서리 마커와는 겹치지 않게 놓습니다.
+- 재료는 train 실제 사진에서만 가져옵니다. val 사진의 물체는 쓰지 않아서 val 점수는 그대로 믿을 수 있습니다.
+- `outputs/synth_preview/`에 라벨을 그린 확인 그림이 생깁니다.
+
 ## 4. 학습
 
 ```powershell
-python scripts/04_train.py                          # yolo11s-seg, 입력 1280, 150 epoch
-python scripts/04_train.py --model yolo11m-seg.pt   # 더 크고 정확하게
-python scripts/04_train.py --model yolo11n-seg.pt --name nano   # 노트북 CPU에서 돌릴 작은 모델
+python scripts/04_train.py                                   # yolo11s-seg, 입력 960, batch 자동, 150 epoch
+python scripts/04_train.py --imgsz 1280 --name s1280         # 자세 구분이 약하면 입력을 키움
+python scripts/04_train.py --model yolo11m-seg.pt --name m   # 더 크고 정확하게
+python scripts/04_train.py --imgsz 640 --batch 4 --name gtx1650   # 4 GB GPU (GTX 1650 등)
 ```
 
-- 결과 모델은 `runs/segment/<name>/weights/best.pt`이고, 끝에 val mask mAP가 출력됩니다.
-- 5070 Ti(16 GB) 기준 `--batch 8`입니다. 메모리 부족 오류가 나면 4로 줄입니다.
+- 결과 모델은 `runs/segment/<name>/weights/best.pt`이고, 끝에 val mask mAP와 **클래스별 점수**가 출력됩니다.
+- `--batch auto`(기본): GPU 메모리의 70%에 맞는 batch를 ultralytics가 계산합니다. 숫자를 주면 그대로 씁니다.
+- `--vram-cap 0.95`(기본): **Windows는 VRAM이 모자라면 오류 없이 시스템 RAM을 빌려 써서 학습이 6~25배 느려집니다.**
+  상한을 걸어 두면 대신 메모리 부족 오류가 나고, ultralytics가 첫 epoch에서 batch를 줄여 다시 시도합니다.
+- GTX 16 시리즈는 ultralytics가 AMP를 꺼서(fp32) 메모리를 2배쯤 씁니다. 실측(GTX 1650 SUPER 4 GB, yolo11s-seg):
+  640 → batch 4, 960 → batch 2, 1280 → batch 1(비추천).
+- 예측(`05_predict.py`)은 모델을 학습한 입력 크기를 자동으로 씁니다. 추론 VRAM은 1 GB 미만입니다.
 
 ## 5. 예측 / 새 사진 초벌 라벨
 
@@ -157,7 +251,9 @@ python scripts/05_predict.py --model runs/segment/dofbot_seg/weights/best.pt --i
 | `no kernel image is available` / GPU 안 보임 | CUDA 12.8 빌드 PyTorch가 아님. `pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128 --force-reinstall` |
 | SAM 3 `401` / `gated repo` | `hf auth login`을 안 했거나 승인받지 않은 다른 계정으로 로그인함 → 승인받은 계정의 토큰으로 다시 로그인 (급하면 `--backend dino_sam2`) |
 | `Sam3Model` 없음 | `pip install -U transformers` |
-| `CUDA out of memory` | 학습: `--batch 4`. 라벨링: 사진은 한 장씩 처리하니 다른 GPU 프로그램 종료 |
+| `CUDA out of memory` | 학습: 첫 epoch는 batch를 자동으로 줄여 다시 시도함. 계속 나면 `--batch 4` 또는 `--imgsz 640`. 라벨링: 다른 GPU 프로그램 종료 |
+| 학습이 이상하게 느림 (Windows) | VRAM이 넘쳐 시스템 RAM을 쓰는 중. `--vram-cap`을 끄지 말고(기본 0.95), batch를 줄임 |
+| 합성 사진 만들 때 `val 목록이 없습니다` | `03_build_dataset.py`를 먼저 실행 (val 사진 물체가 합성 재료에 섞이지 않게) |
 | 너무 많이/적게 잡힘 | `--score` 조절, `--min-area` / `--max-area` 조절, `configs/classes.yaml` 문장 수정 |
 
 ## 폴더 구조
@@ -165,8 +261,12 @@ python scripts/05_predict.py --model runs/segment/dofbot_seg/weights/best.pt --i
 ```
 configs/classes.yaml    클래스·색종이·자동 라벨 문장
 configs/labels.txt      검수 도구용 클래스 목록
-data/images/            사진 300장 (+ 라벨 JSON이 여기 생김)
+configs/board.json      판 다각형·마커 위치 (카메라 고정)
+data/images/            사진 300장 + 라벨 JSON 300개
+data/synth/             합성 사진 (03b가 만듦, git에 안 올라감)
+docs/classification_guide.md   세움/누움/거꾸로 판단 기준 (사람이 정한 규칙)
 dofbot_seg/common.py    공용 함수 (JSON 읽기/쓰기, 마스크→다각형, NMS, 그림)
+dofbot_seg/board.py     판 영역, 판 밖 가리기, 마커 자리
 scripts/00~05_*.py      단계별 실행 파일
 datasets/ runs/ outputs/  실행하면 생기는 폴더 (git에 안 올라감)
 ```

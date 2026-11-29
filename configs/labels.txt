@@ -1,9 +1,11 @@
 paper_ball
 carton_standing
 carton_lying
-snack_bag
+snack_bag_front
+snack_bag_back
 vinyl_bundle
 bottle_standing
 bottle_lying
 cup_standing
 cup_lying
+cup_upside_down

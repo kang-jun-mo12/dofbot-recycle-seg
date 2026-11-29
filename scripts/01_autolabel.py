@@ -14,8 +14,10 @@
      python scripts/01_autolabel.py --limit 10 --preview  # 10장만 시험 + 확인용 그림
 """
 import argparse
+import json
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import cv2
@@ -25,24 +27,64 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from dofbot_seg.common import (ROOT, draw_shapes, ensure_dir, json_path_for, list_images, load_classes,  # noqa: E402
-                               mask_nms, mask_to_polygon, write_labelme)
+                               mask_nms, mask_to_polygon, read_labelme, write_labelme)
+from dofbot_seg.board import board_mask, crop_box, load_board, marker_mask  # noqa: E402
 
 
 def prompt_table(classes):
-    """[(class_name, prompt), ...]"""
-    return [(c["name"], p) for c in classes for p in c["prompts"]]
+    """[(class_name, prompt), ...]  같은 문장이 여러 클래스에 있으면(예: 과자봉지 앞/뒤) 한 번만 돌림"""
+    seen, out = set(), []
+    for c in classes:
+        for p in c["prompts"]:
+            if p not in seen:
+                seen.add(p)
+                out.append((c["name"], p))
+    return out
+
+
+def _cast_floats(o, dt):
+    """텐서·튜플·딕셔너리(ModelOutput 포함) 안의 실수 텐서를 dt로 바꿈"""
+    if torch.is_tensor(o):
+        return o.to(dt) if o.is_floating_point() else o
+    if isinstance(o, Mapping):
+        for k in list(o.keys()):
+            o[k] = _cast_floats(o[k], dt)
+        return o
+    if isinstance(o, tuple) and hasattr(o, "_fields"):
+        return type(o)(*[_cast_floats(x, dt) for x in o])
+    if isinstance(o, (list, tuple)):
+        return type(o)(_cast_floats(x, dt) for x in o)
+    return o
+
+
+def _half_island(module):
+    """module만 fp16으로 돌리고, 입출력은 fp32로 주고받게 함"""
+    module.half()
+    module.register_forward_pre_hook(
+        lambda m, args, kwargs: (_cast_floats(args, torch.float16), _cast_floats(kwargs, torch.float16)),
+        with_kwargs=True)
+    module.register_forward_hook(lambda m, args, out: _cast_floats(out, torch.float32))
 
 
 # ======================= SAM 3 =======================
 class Sam3Backend:
     def __init__(self, model_id, device, dtype):
+        """dtype = "mixed" 이면 큰 부분(비전 백본·텍스트 인코더)만 fp16, 나머지(검출·마스크 헤드)는 fp32.
+        sm_80 미만 GPU(GTX 1650 등)는 bf16이 없고, 모델 전체를 fp16으로 돌리면 마스크가 넘쳐(NaN) 빈 마스크가 나옴."""
         try:
             from transformers import Sam3Model, Sam3Processor
         except ImportError as e:
             raise SystemExit("transformers에 SAM 3가 없습니다. `pip install -U transformers` 후 다시 실행하세요.\n" + str(e))
         print(f"loading {model_id} ...")
+        mixed = dtype == "mixed"
+        if mixed:
+            dtype = torch.float32
         try:
-            self.model = Sam3Model.from_pretrained(model_id, torch_dtype=dtype).to(device).eval()
+            self.model = Sam3Model.from_pretrained(model_id, torch_dtype=dtype)
+            if mixed:
+                _half_island(self.model.vision_encoder.backbone)
+                _half_island(self.model.text_encoder)
+            self.model = self.model.to(device).eval()
             self.proc = Sam3Processor.from_pretrained(model_id)
         except OSError as e:
             raise SystemExit("SAM 3 가중치를 받지 못했습니다. (1) huggingface.co/facebook/sam3 접근 승인 여부, "
@@ -148,6 +190,15 @@ def main():
     ap.add_argument("--limit", type=int, default=0, help="앞에서부터 N장만 (시험용)")
     ap.add_argument("--overwrite", action="store_true", help="이미 있는 JSON도 다시 만듦 (검수한 라벨이 지워짐!)")
     ap.add_argument("--preview", action="store_true", help="outputs/autolabel_preview/ 에 확인용 그림 저장")
+    ap.add_argument("--dtype", choices=["auto", "bf16", "mixed", "fp32"], default="auto",
+                    help="SAM 3 연산 정밀도. auto = sm_80 이상 bf16, 그 아래 GPU(GTX 1650 등)는 mixed "
+                         "(백본만 fp16, 헤드는 fp32. 전부 fp16이면 마스크가 NaN으로 비어 버림)")
+    ap.add_argument("--board", action="store_true",
+                    help="판(ArUco 마커 12·13·19·21 사이) 위 물체만 라벨. 판 부분만 잘라 넣어 마스크도 더 정밀해짐")
+    ap.add_argument("--board-margin", type=int, default=120, help="판 영역을 이만큼(픽셀) 넓혀서 판 가장자리 물체 포함")
+    ap.add_argument("--add-missing", action="store_true",
+                    help="JSON이 이미 있는 사진에 다시 돌려서, 기존 물체와 안 겹치는 새 검출만 뒤에 덧붙임 (기존 라벨 보존)")
+    ap.add_argument("--only", nargs="+", default=None, help="이 사진 이름들만 처리 (예: 20261127_220849.jpg)")
     ap.add_argument("--sam3-model", default="facebook/sam3")
     ap.add_argument("--dino-model", default="IDEA-Research/grounding-dino-base")
     ap.add_argument("--sam2-model", default="facebook/sam2.1-hiera-large")
@@ -157,26 +208,92 @@ def main():
     prompts = prompt_table(classes)
     names = [c["name"] for c in classes]
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    dtype = torch.bfloat16 if device == "cuda" else torch.float32
+    if a.dtype == "auto":
+        # bf16은 Ampere(sm_80) 이상에서만 하드웨어 지원. GTX 16/RTX 20 시리즈(sm_75) 등은 mixed를 씁니다.
+        if device != "cuda":
+            dtype = torch.float32
+        elif torch.cuda.get_device_capability(0)[0] >= 8:
+            dtype = torch.bfloat16
+        else:
+            dtype = "mixed"
+    else:
+        dtype = {"bf16": torch.bfloat16, "mixed": "mixed", "fp32": torch.float32}[a.dtype]
+    print(f"device={device}, dtype={dtype}")
     if device == "cpu":
         print("경고: GPU(CUDA)가 안 보입니다. 매우 느립니다. setup 스크립트로 CUDA판 PyTorch를 설치했는지 확인하세요.")
     backend = (Sam3Backend(a.sam3_model, device, dtype) if a.backend == "sam3"
                else DinoSam2Backend(a.dino_model, a.sam2_model, device, dtype))
 
     imgs = list_images(a.images)
-    todo = [p for p in imgs if a.overwrite or not json_path_for(p).exists()]
+    if a.only:
+        imgs = [p for p in imgs if p.name in set(a.only)]
+    if a.add_missing:
+        todo = [p for p in imgs if json_path_for(p).exists()]
+    else:
+        todo = [p for p in imgs if a.overwrite or not json_path_for(p).exists()]
+    n_skip = len(imgs) - len(todo)
     if a.limit:
         todo = todo[:a.limit]
-    print(f"{len(imgs)} images, {len(todo)} to label ({len(imgs) - len(todo)} already have JSON - skipped)")
+    print(f"{len(imgs)} images, {len(todo)} to label ({n_skip} already have JSON - skipped)")
     prev_dir = ensure_dir(ROOT / "outputs" / "autolabel_preview") if a.preview else None
     t0 = time.time()
+    board = load_board(a.images) if a.board else None
+    bmask = None
     for i, p in enumerate(todo, 1):
         pil = Image.open(p).convert("RGB")
         W, H = pil.size
-        dets = backend.detect(pil, prompts, a.score)
         area = W * H
+        if board is not None:
+            if bmask is None or bmask.shape != (H, W):
+                bmask = board_mask(board, H, W, margin=a.board_margin)
+                mmask = marker_mask(board, H, W)
+                x0, y0, x1, y1 = crop_box(bmask)
+            # 판 부분만 잘라서 넣으면 같은 물체가 모델 입력에서 더 크게 보여 마스크가 정밀해짐
+            dets = backend.detect(pil.crop((x0, y0, x1, y1)), prompts, a.score)
+            for d in dets:
+                full = np.zeros((H, W), bool)
+                full[y0:y1, x0:x1] = d["mask"]
+                d["mask"] = full
+            # 마스크 중심이 (넓힌) 판 영역 안에 있고, 판 모서리 마커 자리가 아닌 것만 남김
+            keep = []
+            for d in dets:
+                ys, xs = np.nonzero(d["mask"])
+                if not len(xs) or not bmask[int(ys.mean()), int(xs.mean())]:
+                    continue
+                # 마커 자체는 거의 전부 마커 자리 안. 마커 옆에 붙은 물체(50% 정도 겹침)는 살림
+                if np.logical_and(d["mask"], mmask).sum() > 0.8 * len(xs):
+                    continue
+                keep.append(d)
+            dets = keep
+        else:
+            dets = backend.detect(pil, prompts, a.score)
         dets = [d for d in dets if a.min_area * area <= d["mask"].sum() <= a.max_area * area]
         dets = mask_nms(dets)
+        if a.add_missing and json_path_for(p).exists():
+            # 기존 라벨(분류·검수 결과)은 그대로 두고, 기존 물체와 겹치지 않는 새 검출만 뒤에 덧붙임
+            data = read_labelme(json_path_for(p))
+            old = []
+            for s in data["shapes"]:
+                m = np.zeros((H, W), np.uint8)
+                cv2.fillPoly(m, [np.asarray(s["points"], np.int32)], 1)
+                old.append(m.astype(bool))
+            added = []
+            for d in dets:
+                ov = max((np.logical_and(d["mask"], m).sum() / max(1, d["mask"].sum()) for m in old), default=0)
+                if ov < 0.3:
+                    poly = mask_to_polygon(d["mask"])
+                    if poly:
+                        added.append({"label": d["label"], "points": [[round(float(x), 1), round(float(y), 1)]
+                                                                       for x, y in poly],
+                                      "group_id": None, "shape_type": "polygon", "flags": {},
+                                      "description": f"auto:{a.backend} '{d['prompt']}' score={d['score']:.2f} added"})
+                        old.append(d["mask"])
+            data["shapes"] += added
+            with open(json_path_for(p), "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+            print(f"[{i}/{len(todo)}] {p.name}: 기존 {len(data['shapes']) - len(added)}개 + 새로 찾은 {len(added)}개 "
+                  f"({' '.join(s['label'] for s in added)})")
+            continue
         shapes = []
         for d in dets:
             poly = mask_to_polygon(d["mask"])

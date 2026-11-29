@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from dofbot_seg.board import load_board, mask_outside  # noqa: E402
 from dofbot_seg.common import (ROOT, draw_shapes, ensure_dir, json_path_for, list_images, load_classes,  # noqa: E402
                                write_labelme)
 
@@ -25,22 +26,29 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=str(ROOT / "runs" / "segment" / "dofbot_seg" / "weights" / "best.pt"))
     ap.add_argument("--images", default=str(ROOT / "data" / "images"))
-    ap.add_argument("--imgsz", type=int, default=1280)
+    ap.add_argument("--imgsz", type=int, default=None, help="안 주면 모델을 학습한 크기 그대로")
     ap.add_argument("--conf", type=float, default=0.35)
     ap.add_argument("--vis", action="store_true")
     ap.add_argument("--prelabel", action="store_true")
     ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--no-mask", action="store_true", help="판 밖을 가리지 않음 (03에서 --no-mask로 만든 모델일 때)")
     a = ap.parse_args()
     if not (a.vis or a.prelabel):
         a.vis = True
 
     from ultralytics import YOLO
     model = YOLO(a.model)
+    if a.imgsz is None:
+        a.imgsz = int(model.overrides.get("imgsz", 960))   # 학습 때와 같은 크기로 예측해야 정확함
+    print(f"입력 크기 {a.imgsz}")
     names = [c["name"] for c in load_classes()]
     out_dir = ensure_dir(ROOT / "outputs" / "predict") if a.vis else None
     imgs = list_images(a.images)
+    board = None if a.no_mask else load_board()
     for i, p in enumerate(imgs, 1):
-        r = model.predict(str(p), imgsz=a.imgsz, conf=a.conf, retina_masks=True, verbose=False)[0]
+        src = cv2.imread(str(p))
+        inp = src if board is None else mask_outside(src, board)   # 학습 때와 똑같이 판 밖을 가림
+        r = model.predict(inp, imgsz=a.imgsz, conf=a.conf, retina_masks=True, verbose=False)[0]
         H, W = r.orig_shape
         shapes = []
         if r.masks is not None:
@@ -51,8 +59,7 @@ def main():
         if a.prelabel and (a.overwrite or not json_path_for(p).exists()):
             write_labelme(p, shapes, H, W, extra={"auto_backend": "yolo", "model": str(a.model), "reviewed": False})
         if out_dir:
-            img = cv2.imread(str(p))
-            vis = draw_shapes(img, shapes, names)
+            vis = draw_shapes(src, shapes, names)
             cv2.imwrite(str(Path(out_dir) / p.name), cv2.resize(vis, (W // 2, H // 2)))
         print(f"[{i}/{len(imgs)}] {p.name}: {len(shapes)} objects")
     if out_dir:

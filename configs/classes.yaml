@@ -19,9 +19,16 @@ classes:
     ko: 종이팩 누움
     paper: blue
     prompts: ["milk carton lying on its side", "juice box lying flat"]
-  - name: snack_bag
-    ko: 과자봉지
+  # 과자봉지는 앞/뒤를 나눔 (자동 라벨 문장은 같아서 SAM 3 단계에서는 구분 못 함 → 분류 단계에서 정함)
+  - name: snack_bag_front
+    ko: 과자봉지 앞면
     paper: green
+    note: 빨간 바탕에 흰 글씨가 크게 보이는 면
+    prompts: ["snack bag", "chip bag", "crinkled snack wrapper"]
+  - name: snack_bag_back
+    ko: 과자봉지 뒷면
+    paper: green
+    note: 베이지와 빨강이 반반인 면
     prompts: ["snack bag", "chip bag", "crinkled snack wrapper"]
   - name: vinyl_bundle
     ko: 묶은 비닐
@@ -38,8 +45,15 @@ classes:
   - name: cup_standing
     ko: 플라스틱컵 세움
     paper: red
-    prompts: ["upright plastic yogurt cup", "empty plastic cup standing"]
+    # 위에서 보면 네모난 흰 테두리 안에 빈 속이 보여서 '컵'으로 잘 못 찾음 → 모양을 설명하는 문장 추가
+    prompts: ["upright plastic yogurt cup", "empty plastic cup standing", "white square plastic cup seen from above",
+              "empty white plastic container"]
   - name: cup_lying
     ko: 플라스틱컵 누움
     paper: red
     prompts: ["plastic yogurt cup lying on its side", "plastic cup tipped over"]
+  - name: cup_upside_down
+    ko: 플라스틱컵 거꾸로 세움
+    paper: red
+    note: 입구(테두리)가 판에 닿고 막힌 바닥이 위를 향함
+    prompts: ["upside-down plastic yogurt cup"]
