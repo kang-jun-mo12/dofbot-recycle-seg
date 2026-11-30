@@ -1,6 +1,6 @@
 {
  "model": "yolo11s-seg, 입력 1536, 사진 전체 (판 밖은 회색으로 가림 → dofbot_seg.board.mask_outside)",
- "train": "실제 240 + 합성 750 (data/synth), batch 3, patience 15",
+ "train": "실제 240 + 합성 750 (data/synth — 커밋 66c7e98 시점의 합성. 지금 data/synth는 라벨 수정 후 다시 만든 것), batch 3, patience 15",
  "split": "실제 300장을 10장 묶음 단위로 train/val/test = 8:1:1, 클래스가 가장 고르게 (val/test 각 30장)",
  "epochs_run": 57,
  "best_epoch": 42,

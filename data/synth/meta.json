@@ -62,5 +62,24 @@
   "20261127_223604.jpg",
   "20261127_223609.jpg",
   "20261127_223613.jpg"
- ]
+ ],
+ "options": {
+  "images": "data/images",
+  "out": "data/synth/images",
+  "n": 750,
+  "seed": 0,
+  "upright_shift": 150,
+  "lying_shift": 350,
+  "near": 260,
+  "refresh_bg": false,
+  "preview": 8,
+  "prefix": "synth",
+  "touch": 0.0,
+  "touch_gap": 10,
+  "pose_weights": ".",
+  "lying_anywhere": 0.0,
+  "skip_pieces": null,
+  "boost_pieces": null,
+  "boost": 4.0
+ }
 }

@@ -117,6 +117,21 @@ for cls, conf, poly in zip(r.boxes.cls.tolist(), r.boxes.conf.tolist(), r.masks.
 | 판만 잘라 입력 1280 (`03c_crop_board.py`, `05_predict.py --crop`) | 175 / 180 | 0.922 | 맞닿은 종이공·컵을 한 덩어리로 묶음 |
 | 전체 1536 + 약점 합성 500장 더 (`data/synth_hard`) | 174 / 180 | 0.924 | val도 176/180, 더 낫지 않음 |
 
+### 라벨 고친 모델 (`models/dofbot_seg_labelfix.pt`)
+
+위 `label_partial` 8개(컵 몸통만 감싸고 네모 테두리가 빠진 라벨)를 테두리까지 포함하도록 고친 뒤(2-b 참고),
+합성 750장을 같은 seed로 다시 만들고 **같은 설정(yolo11s-seg, 1536)으로 다시 학습한 모델**입니다. 평가는 `models/dofbot_seg_labelfix.json`.
+
+| | val | test |
+|---|---|---|
+| mask mAP50-95 | 0.963 | 0.987 |
+| mask mAP50 | 0.981 | 0.996 |
+
+- 점수는 **고친 라벨 기준**이라 위 표(옛 라벨 기준)와 바로 비교할 수 없습니다. 고친 test 라벨 5개는
+  `dofbot_seg.pt`의 마스크를 일부 써서 만들었으므로 test 점수가 약간 후하게 나올 수 있습니다.
+- `dofbot_seg.pt`를 고친 라벨로 다시 채점하는 비교는 아직 하지 않아, `05_predict.py`의 기본 모델은 그대로 `dofbot_seg.pt`입니다.
+  이 모델을 쓰려면 `--model models/dofbot_seg_labelfix.pt`.
+
 ---
 
 ## 0. 설치 (RTX 50 시리즈 기준: 5060 Laptop, 5070 Ti 등)
@@ -232,7 +247,7 @@ python scripts/02b_audit_labels.py --model models/dofbot_seg.pt    # 300장, RTX
 - `missed`: 예측이 없음.
 
 2026-11-30 점검 결과 의심 라벨 17개(전부 컵·병): `label_partial` 8, `pred_split` 6, `class` 3.
-`label_partial` 8개(`data/synth_hard/skip_pieces.txt`에 그대로 있음)는 고쳐 주면 좋습니다:
+`label_partial` 8개(`data/synth_hard/skip_pieces.txt`에 그대로 있음)는 **2026-11-30에 고쳤습니다**(테두리까지 포함, 라벨 JSON `description`에 `fixed:` 표시):
 `220759`#5, `220842`#5, `221056`#4, `221236`#4, `223554`#3, `223609`#4, `223613`#5, `223749`#5.
 `outputs/label_audit_skip.txt`(label_partial)와 `label_audit_hard.txt`(나머지)는 3-b 합성의 `--skip-pieces`, `--boost-pieces`에 씁니다.
 
@@ -370,6 +385,7 @@ data/images/            사진 300장 + 라벨 JSON 300개
 data/synth/             합성 사진 750장 + 라벨 JSON, 빈 판 배경 (03b가 만듦)
 data/synth_hard/        약점 합성 설정 (사진은 03b로 다시 만듦)
 models/dofbot_seg.pt    최종 모델 (+ dofbot_seg.json 평가 결과)
+models/dofbot_seg_labelfix.pt  라벨 8개 고친 뒤 다시 학습한 모델 (+ .json)
 docs/classification_guide.md   세움/누움/거꾸로 판단 기준 (사람이 정한 규칙)
 dofbot_seg/common.py    공용 함수 (JSON 읽기/쓰기, 마스크→다각형, NMS, 그림)
 dofbot_seg/board.py     판 영역, 판 밖 가리기, 마커 자리

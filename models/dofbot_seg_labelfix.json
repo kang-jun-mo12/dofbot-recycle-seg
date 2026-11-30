@@ -1,0 +1,47 @@
+{
+ "model": "yolo11s-seg, 입력 1536, 사진 전체 (판 밖은 회색으로 가림) — models/dofbot_seg.pt 와 같은 설정, 라벨만 고쳐서 다시 학습",
+ "label_fix": "컵 몸통만 감싸고 네모 테두리가 빠진 라벨 8개를 테두리까지 포함하도록 수정 (모델 마스크 ∪ 기존 라벨, 눈으로 확인): 220759#5 220842#5 221056#4 221236#4 223554#3 223609#4 223613#5 223749#5. 그중 test 5개, val 1개, train 2개",
+ "train": "실제 240 + 합성 750 (data/synth, 고친 라벨로 같은 seed 0으로 다시 만듦), batch 3, patience 15",
+ "split": "models/dofbot_seg.pt 와 같은 8:1:1 (val/test 각 30장, 물체 180개)",
+ "epochs_run": 40,
+ "best_epoch": 19,
+ "eval": {
+  "val": {
+   "mask_map50_95": 0.9633,
+   "mask_map50": 0.9813,
+   "box_map50_95": 0.9682,
+   "per_class_mask_map50_95": {
+    "paper_ball": 0.9806,
+    "carton_standing": 0.9807,
+    "carton_lying": 1.0,
+    "snack_bag_front": 0.9891,
+    "snack_bag_back": 0.9812,
+    "vinyl_bundle": 1.0,
+    "bottle_standing": 0.8749,
+    "bottle_lying": 0.8647,
+    "cup_standing": 0.9256,
+    "cup_lying": 1.0,
+    "cup_upside_down": 1.0
+   }
+  },
+  "test": {
+   "mask_map50_95": 0.9865,
+   "mask_map50": 0.9963,
+   "box_map50_95": 0.9768,
+   "per_class_mask_map50_95": {
+    "paper_ball": 1.0,
+    "carton_standing": 0.936,
+    "carton_lying": 1.0,
+    "snack_bag_front": 0.9915,
+    "snack_bag_back": 1.0,
+    "vinyl_bundle": 0.9957,
+    "bottle_standing": 0.9847,
+    "bottle_lying": 1.0,
+    "cup_standing": 1.0,
+    "cup_lying": 0.9439,
+    "cup_upside_down": 1.0
+   }
+  }
+ },
+ "note": "test 점수는 고친 라벨 기준. 고친 test 라벨 5개는 기존 모델 마스크를 일부 써서 만들었으므로 약간 후하게 나올 수 있음. 기존 모델(dofbot_seg.pt)을 고친 라벨로 다시 채점한 비교는 아직 안 함 — 그래서 기본 모델은 아직 dofbot_seg.pt"
+}
