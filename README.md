@@ -78,6 +78,9 @@ python scripts/04_train.py --imgsz 1536 --name full1536         # 최종 모델 
     병 세움 176 / 누움 124, 컵 세움 123 / 누움 131 / 거꾸로 46
   - 거꾸로 선 종이팩·병은 `_standing`으로 셈 (사람이 정함).
 - 판 위치: `configs/board.json` (마커로 구한 판 다각형, 카메라·판·색종이 3장은 늘 같은 자리에 고정).
+- `data/images_20261207/`: 2026-12-07 추가 사진 313장 (**라벨 없음**). 판 가장자리의 세운/누운 피크닉 위주.
+  가장자리에 세운 종이팩을 `carton_lying`으로 잘못 보는 문제를 고치기 위한 것. 설명과 학습에서 뺄 21장 목록은
+  [data/images_20261207/README.md](data/images_20261207/README.md). 스크립트에는 `--images data/images_20261207`로 줍니다.
 
 ## 최종 모델
 
@@ -382,6 +385,7 @@ configs/classes.yaml    클래스·색종이·자동 라벨 문장
 configs/labels.txt      검수 도구용 클래스 목록
 configs/board.json      판 다각형·마커 위치 (카메라 고정)
 data/images/            사진 300장 + 라벨 JSON 300개
+data/images_20261207/   추가 사진 313장 (라벨 없음, 피크닉 가장자리 보강) + README.md
 data/synth/             합성 사진 750장 + 라벨 JSON, 빈 판 배경 (03b가 만듦)
 data/synth_hard/        약점 합성 설정 (사진은 03b로 다시 만듦)
 models/dofbot_seg.pt    최종 모델 (+ dofbot_seg.json 평가 결과)
